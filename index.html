@@ -1,0 +1,1524 @@
+<!DOCTYPE html>
+<html lang="ko" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <title>StreamDeck Glass · 내부 방송 연동 멀티뷰 v14</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" />
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Pretendard', '-apple-system', 'BlinkMacSystemFont', 'Apple SD Gothic Neo', 'Noto Sans KR', 'sans-serif'],
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css');
+
+    :root {
+      --bg-base: #eef2f7;
+      --text-main: #0f172a;
+      --glass-bg: rgba(255, 255, 255, 0.78);
+      --glass-border: rgba(255, 255, 255, 0.9);
+      --glass-shadow: 0 18px 40px -14px rgba(15, 23, 42, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+      --slot-bg: #050811;
+      --slot-border: rgba(148, 163, 184, 0.16);
+    }
+
+    html.dark {
+      --bg-base: #050811;
+      --text-main: #f8fafc;
+      --glass-bg: rgba(13, 20, 35, 0.8);
+      --glass-border: rgba(148, 163, 184, 0.2);
+      --glass-shadow: 0 22px 48px -14px rgba(2, 6, 23, 0.88), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      --slot-bg: #050811;
+      --slot-border: rgba(148, 163, 184, 0.15);
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: var(--bg-base);
+      color: var(--text-main);
+      font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, sans-serif;
+      user-select: none;
+    }
+
+    /* Liquid Glass 패널 */
+    .mac-glass {
+      background: var(--glass-bg);
+      backdrop-filter: blur(22px) saturate(165%);
+      -webkit-backdrop-filter: blur(22px) saturate(165%);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--glass-shadow);
+      transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease, background-color 0.25s ease, border-color 0.25s ease;
+    }
+
+    /* 상단 플로팅 HUD 툴바 */
+    #top-hud {
+      position: fixed;
+      top: 8px;
+      left: 10px;
+      right: 10px;
+      z-index: 40;
+      border-radius: 16px;
+      padding: 6px 12px;
+    }
+
+    body.hud-hidden #top-hud {
+      transform: translateY(calc(-100% - 16px));
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    #top-hover-zone {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 14px;
+      z-index: 39;
+    }
+
+    /* 메인 워크스페이스 (좌측 멀티뷰 그리드 + 우측 메인뷰 네이티브 채팅 패널) */
+    #workspace-shell {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      padding: 60px 6px 6px 6px;
+      gap: 4px;
+      background: #03060c;
+      display: flex;
+      transition: padding 0.22s ease, gap 0.22s ease;
+    }
+
+    body.hud-hidden #workspace-shell {
+      padding: 0;
+      gap: 2px;
+    }
+
+    body.spaced-mode #workspace-shell {
+      padding: 66px 12px 12px 12px;
+      gap: 8px;
+    }
+
+    body.hud-hidden.spaced-mode #workspace-shell {
+      padding: 8px;
+      gap: 8px;
+    }
+
+    /* 멀티뷰 그리드 영역 */
+    #multiview-stage {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      height: 100%;
+      display: grid;
+      gap: inherit;
+    }
+
+    /* 그리드 레이아웃 프리셋 */
+    #multiview-stage[data-layout="1"] {
+      grid-template-columns: 1fr;
+      grid-template-rows: 1fr;
+    }
+    #multiview-stage[data-layout="2"] {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-rows: 1fr;
+    }
+    #multiview-stage[data-layout="3"] {
+      grid-template-columns: 1.55fr 1fr;
+      grid-template-rows: repeat(2, minmax(0, 1fr));
+    }
+    #multiview-stage[data-layout="3"] .stream-slot[data-slot="0"] {
+      grid-row: 1 / span 2;
+    }
+    #multiview-stage[data-layout="4"] {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-rows: repeat(2, minmax(0, 1fr));
+    }
+    #multiview-stage[data-layout="focus"] {
+      grid-template-columns: 2.35fr 1fr;
+      grid-template-rows: repeat(3, minmax(0, 1fr));
+    }
+    #multiview-stage[data-layout="focus"] .stream-slot[data-slot="0"] {
+      grid-row: 1 / span 3;
+    }
+
+    @media (max-width: 767px) {
+      #multiview-stage[data-layout="2"],
+      #multiview-stage[data-layout="3"],
+      #multiview-stage[data-layout="focus"] {
+        grid-template-columns: 1fr;
+        grid-template-rows: repeat(auto-fit, minmax(0, 1fr));
+      }
+      #multiview-stage[data-layout="3"] .stream-slot[data-slot="0"],
+      #multiview-stage[data-layout="focus"] .stream-slot[data-slot="0"] {
+        grid-row: auto;
+      }
+    }
+
+    /* 개별 방송 슬롯 (순수 영상 전용) */
+    .stream-slot {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      min-width: 0;
+      min-height: 0;
+      background: #000;
+      border-radius: 12px;
+      border: 1px solid var(--slot-border);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    body.hud-hidden:not(.spaced-mode) .stream-slot {
+      border-radius: 0;
+      border-width: 0;
+    }
+
+    .stream-slot.is-focused {
+      box-shadow: inset 0 0 0 2px rgba(99, 102, 241, 0.85);
+    }
+
+    /* 슬롯 상단 미니 컨트롤 바 */
+    .slot-overlay-bar {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      right: 6px;
+      z-index: 25;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 8px;
+      border-radius: 10px;
+      background: rgba(9, 13, 24, 0.82);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      color: #f8fafc;
+      opacity: 0;
+      transform: translateY(-4px);
+      transition: opacity 0.18s ease, transform 0.18s ease;
+      pointer-events: none;
+    }
+
+    .stream-slot:hover .slot-overlay-bar,
+    .stream-slot.is-empty .slot-overlay-bar {
+      opacity: 1;
+      transform: translateY(0);
+      pointer-events: auto;
+    }
+
+    .slot-video-pane {
+      position: relative;
+      flex: 1;
+      width: 100%;
+      height: 100%;
+      min-width: 0;
+      min-height: 0;
+      background: #000;
+      overflow: hidden;
+    }
+
+    /* 우측 메인뷰(#1) 전용 네이티브 채팅 패널 (방통실 스타일 다크 UI) */
+    #main-chat-dock {
+      width: 340px;
+      max-width: 38vw;
+      height: 100%;
+      flex-shrink: 0;
+      border-radius: 12px;
+      border: 1px solid var(--slot-border);
+      background: #0a0f1c;
+      color: #f8fafc;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+
+    body.hud-hidden:not(.spaced-mode) #main-chat-dock {
+      border-radius: 0;
+      border-top: 0;
+      border-right: 0;
+      border-bottom: 0;
+    }
+
+    #main-chat-dock.hidden {
+      display: none;
+    }
+
+    #native-chat-feed {
+      user-select: text;
+    }
+
+    .chat-msg-row {
+      padding: 4px 10px;
+      font-size: 12.5px;
+      line-height: 1.42;
+      word-break: break-word;
+      border-radius: 6px;
+      transition: background 0.12s ease;
+    }
+
+    .chat-msg-row:hover {
+      background: rgba(255, 255, 255, 0.04);
+    }
+
+    iframe.stream-frame {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+      background: #000;
+    }
+
+    /* 알림 토스트 */
+    #toast-notice {
+      position: fixed;
+      bottom: 14px;
+      left: 50%;
+      transform: translateX(-50%) translateY(16px);
+      z-index: 60;
+      padding: 7px 14px;
+      border-radius: 9999px;
+      background: rgba(15, 23, 42, 0.92);
+      color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      font-size: 11px;
+      font-weight: 700;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+
+    #toast-notice.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    ::-webkit-scrollbar {
+      width: 5px;
+      height: 5px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.35);
+      border-radius: 9999px;
+    }
+  </style>
+</head>
+<body>
+  <div id="top-hover-zone" title="마우스를 올리면 상단 바가 나타납니다"></div>
+  <div id="toast-notice"></div>
+
+  <!-- 상단 플로팅 Liquid Glass 툴바 -->
+  <header id="top-hud" class="mac-glass flex flex-wrap items-center justify-between gap-2">
+    <div class="flex items-center gap-2 min-w-0">
+      <div class="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500 via-sky-500 to-purple-500 flex items-center justify-center text-white shadow-sm shrink-0">
+        <i class="fa-solid fa-tv text-xs"></i>
+      </div>
+      <span class="text-xs sm:text-sm font-extrabold tracking-tight truncate">StreamDeck Glass</span>
+      <span id="session-code-badge" class="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 font-mono"></span>
+
+      <!-- 빠른 채널 프리셋 칩 -->
+      <div id="preset-bar" class="hidden 2xl:flex items-center gap-1 ml-1 pl-2 border-l border-slate-400/25 overflow-x-auto max-w-[420px]"></div>
+    </div>
+
+    <!-- 레이아웃 & SOOP 로그인 & 채팅 연동 컨트롤 -->
+    <div class="flex items-center gap-1.5 flex-wrap">
+      <!-- SOOP(숲) 로그인 & 세션 반영 -->
+      <div class="flex items-center gap-1 bg-sky-500/10 dark:bg-sky-400/10 p-0.5 rounded-xl border border-sky-500/25">
+        <button type="button" id="btn-soop-login" onclick="openSoopLoginFlow()"
+          title="SOOP(숲) 로그인 창 열기 및 세션 유지"
+          class="px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-sky-600 hover:bg-sky-500 text-white transition flex items-center gap-1.5">
+          <i class="fa-solid fa-right-to-bracket text-[10px]"></i>
+          <span id="soop-login-label">SOOP 로그인</span>
+        </button>
+        <button type="button" onclick="syncSoopSessionRefresh()"
+          title="기존 숲 브라우저 탭에서 로그인한 세션을 즉시 반영"
+          class="px-2 py-1 rounded-lg text-[10px] font-bold text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 transition flex items-center gap-1">
+          <i class="fa-solid fa-arrows-rotate text-[10px]"></i>
+          <span class="hidden sm:inline">세션 반영</span>
+        </button>
+      </div>
+
+      <!-- 분할 선택 -->
+      <div class="flex items-center bg-black/5 dark:bg-white/5 p-0.5 rounded-xl border border-black/10 dark:border-white/10" role="group" aria-label="분할 레이아웃">
+        <button type="button" data-layout-btn="1" onclick="setLayout('1')" class="layout-btn px-2 py-1 rounded-lg text-[11px] font-bold transition">1분할</button>
+        <button type="button" data-layout-btn="2" onclick="setLayout('2')" class="layout-btn px-2 py-1 rounded-lg text-[11px] font-bold transition">2분할</button>
+        <button type="button" data-layout-btn="3" onclick="setLayout('3')" class="layout-btn px-2 py-1 rounded-lg text-[11px] font-bold transition">3분할</button>
+        <button type="button" data-layout-btn="4" onclick="setLayout('4')" class="layout-btn px-2 py-1 rounded-lg text-[11px] font-bold transition">4분할</button>
+        <button type="button" data-layout-btn="focus" onclick="setLayout('focus')" class="layout-btn px-2 py-1 rounded-lg text-[11px] font-bold transition">메인+3</button>
+      </div>
+
+      <!-- 메인뷰(#1) 채팅창 토글 -->
+      <button type="button" id="btn-main-chat" onclick="toggleMainChatDock()" title="메인뷰(#1) 우측 채팅창 열기/닫기 (C)"
+        class="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-emerald-600 text-white shadow-sm hover:bg-emerald-500 transition flex items-center gap-1.5">
+        <i class="fa-solid fa-comments text-[10px]"></i>
+        <span class="hidden sm:inline">채팅 닫기</span>
+      </button>
+
+      <!-- 여백 강조 토글 -->
+      <button type="button" id="btn-spaced-toggle" onclick="toggleSpacedMode()" title="여백 추가 / 기본 꽉찬 화면 전환 (E)"
+        class="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-black/5 dark:bg-white/10 hover:bg-black/10 transition flex items-center gap-1.5">
+        <i class="fa-solid fa-border-none"></i>
+        <span class="hidden md:inline">여백</span>
+      </button>
+
+      <!-- 전체화면 -->
+      <button type="button" onclick="toggleBrowserFullscreen()" title="브라우저 전체화면 (F)"
+        class="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-black/5 dark:bg-white/10 hover:bg-black/10 dark:hover:bg-white/15 transition flex items-center gap-1.5">
+        <i class="fa-solid fa-up-right-and-down-left-from-center"></i>
+      </button>
+
+      <!-- 상단 바 숨기기 -->
+      <button type="button" onclick="hideHudTemporarily()" title="상단 툴바 숨기기 (H)"
+        class="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-black/5 dark:bg-white/10 hover:bg-black/10 dark:hover:bg-white/15 transition flex items-center gap-1">
+        <i class="fa-solid fa-eye-slash"></i>
+      </button>
+
+      <!-- 프리셋/설정 모달 열기 -->
+      <button type="button" onclick="openPresetModal()" title="채널 프리셋 & 확장 프로그램 연동 설정"
+        class="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-black/5 dark:bg-white/10 hover:bg-black/10 dark:hover:bg-white/15 transition flex items-center gap-1">
+        <i class="fa-solid fa-sliders"></i>
+        <span class="hidden sm:inline">채널 관리</span>
+      </button>
+
+      <!-- 다크/라이트 모드 -->
+      <button type="button" onclick="toggleTheme()" title="다크/라이트 모드 전환"
+        class="w-8 h-8 rounded-xl bg-black/5 dark:bg-white/10 hover:bg-black/10 dark:hover:bg-white/15 transition flex items-center justify-center">
+        <i id="theme-icon" class="fa-solid fa-moon text-xs"></i>
+      </button>
+    </div>
+  </header>
+
+  <!-- 상단 바가 숨겨졌을 때 우측 상단 미니 복귀 알약 -->
+  <button type="button" id="hud-restore-pill" onclick="showHud()"
+    class="hidden fixed top-2 right-3 z-50 px-2.5 py-1 rounded-full mac-glass text-[10px] font-bold shadow-md items-center gap-1 opacity-80 hover:opacity-100 transition">
+    <i class="fa-solid fa-chevron-down text-indigo-400"></i>
+    <span>메뉴 (H)</span>
+  </button>
+
+  <!-- 멀티뷰 + 메인뷰 전용 네이티브 채팅 워크스페이스 -->
+  <div id="workspace-shell">
+    <!-- 좌측 멀티뷰 그리드 (모든 슬롯은 순수 방송 영상만 출력) -->
+    <main id="multiview-stage" data-layout="2"></main>
+
+    <!-- 우측 메인뷰(#1) 전용 네이티브 채팅 패널 (SOOP 웹페이지 iframe 대신 순수 채팅 데이터만 렌더링) -->
+    <aside id="main-chat-dock" aria-label="메인뷰 채팅창">
+      <!-- 채팅 상단 바 (방통실 우측 상단 스타일) -->
+      <div class="h-9 px-3 bg-[#0f1626] border-b border-slate-400/15 flex items-center justify-between gap-2 text-slate-100 text-[11px] shrink-0">
+        <div class="flex items-center gap-1.5 min-w-0">
+          <i class="fa-solid fa-gear text-slate-400 text-[11px] cursor-pointer hover:text-white" onclick="openPresetModal()" title="채팅 연동 설정"></i>
+          <span id="main-chat-channel-badge" class="font-extrabold truncate text-slate-100">주르르 (숲)</span>
+          <span id="ext-status-pill" class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 shrink-0">[확장 필요]</span>
+        </div>
+        <div class="flex items-center gap-1 shrink-0">
+          <button type="button" onclick="connectSoopChatBridge()" title="백그라운드 채팅 데이터 연결"
+            class="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 hover:bg-sky-500/35 text-[10px] font-bold transition">
+            연동
+          </button>
+          <button type="button" onclick="toggleMainChatDock()" title="채팅 닫기 (C)"
+            class="w-6 h-6 rounded hover:bg-white/10 text-slate-400 hover:text-white flex items-center justify-center transition">
+            <i class="fa-solid fa-xmark text-xs"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- 본문: 확장 연동 완료 시 실시간 채팅 피드 / 미연동 시 방통실 스타일 안내 카드 / 유튜브·트위치 네이티브 임베드 -->
+      <div id="main-chat-body" class="relative flex-1 w-full min-h-0 flex flex-col bg-[#0a0f1c]"></div>
+    </aside>
+  </div>
+
+  <!-- 채널 프리셋 & 확장 브릿지 설정 모달 -->
+  <div id="preset-modal" class="hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="mac-glass w-full max-w-2xl rounded-3xl p-5 sm:p-6 space-y-4 max-h-[88vh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <span class="w-8 h-8 rounded-xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center">
+            <i class="fa-solid fa-layer-group text-sm"></i>
+          </span>
+          <div>
+            <h2 class="text-base font-extrabold">채널 프리셋 & SOOP 네이티브 채팅 브릿지</h2>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">숲 웹페이지를 띄우지 않고 확장 프로그램으로 채팅 데이터만 받아 우측 채팅창에 출력합니다.</p>
+          </div>
+        </div>
+        <button type="button" onclick="closePresetModal()" class="w-8 h-8 rounded-xl bg-black/5 dark:bg-white/10 hover:bg-rose-500/20 hover:text-rose-400 transition">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <!-- 확장 프로그램 & SOOP 로그인 상태 카드 -->
+      <div class="p-3.5 rounded-2xl bg-sky-500/10 border border-sky-500/25 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="space-y-0.5">
+            <div class="text-xs font-extrabold flex items-center gap-1.5">
+              <span id="modal-soop-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+              <span id="modal-soop-status">확장 프로그램 연결 확인 중</span>
+            </div>
+            <p class="text-[11px] text-slate-500 dark:text-slate-300">
+              세션 ID: <code id="modal-session-id" class="font-bold text-indigo-400"></code> · 로그인 계정: <strong id="modal-logged-user">미확인 (SOOP 로그인 필요)</strong>
+            </p>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button type="button" onclick="openSoopLoginFlow()" class="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition">
+              숲 로그인 창 열기
+            </button>
+            <button type="button" onclick="copySessionShareUrl()" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition">
+              세션 링크 복사
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 빠른 프리셋 목록 -->
+      <div class="space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-bold">저장된 채널 프리셋 (클릭 시 현재 포커스 슬롯에 적용)</span>
+          <button type="button" onclick="resetDefaultPresets()" class="text-[11px] text-indigo-400 hover:underline">기본 프리셋 복원</button>
+        </div>
+        <div id="modal-preset-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-2"></div>
+      </div>
+
+      <!-- 새 프리셋 추가 -->
+      <div class="p-3.5 rounded-2xl bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10 space-y-2.5">
+        <div class="text-xs font-bold">새 채널 프리셋 추가</div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <input id="new-preset-name" type="text" placeholder="채널 이름 (예: 우왁굳)"
+            class="text-xs rounded-xl px-3 py-2 bg-white/80 dark:bg-slate-900/80 border border-slate-400/25 focus:outline-none focus:border-indigo-500" />
+          <input id="new-preset-url" type="text" placeholder="방송 URL 또는 SOOP ID (예: ecvhao)"
+            class="sm:col-span-2 text-xs rounded-xl px-3 py-2 bg-white/80 dark:bg-slate-900/80 border border-slate-400/25 focus:outline-none focus:border-indigo-500" />
+        </div>
+        <div class="flex justify-end">
+          <button type="button" onclick="addCustomPreset()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition">
+            프리셋 저장
+          </button>
+        </div>
+      </div>
+
+      <!-- 네이티브 채팅 브릿지 작동 원리 안내 -->
+      <div class="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-[11px] space-y-1.5 text-slate-700 dark:text-slate-200">
+        <div class="font-bold text-amber-600 dark:text-amber-300 flex items-center gap-1.5">
+          <i class="fa-solid fa-circle-info"></i>
+          <span>방통실 방식 네이티브 채팅 연동 안내</span>
+        </div>
+        <ul class="list-disc pl-4 space-y-1 leading-relaxed">
+          <li><strong>순수 채팅 데이터만 렌더링:</strong> 우측 채팅창에 무거운 숲 웹페이지(`iframe`)를 띄우지 않고, <code>soop-multiview-chat-bridge-v2</code> 확장 프로그램이 실시간 채팅 메시지와 로그인 입력 세션만 릴레이해 깔끔한 다크 채팅 UI로 표시합니다.</li>
+          <li><strong>사용 방법:</strong> <code>soop-multiview-chat-bridge-v2.zip</code>을 크롬 개발자 모드에서 로드한 뒤, 우측 채팅창의 <strong>채팅 연동하기</strong> 버튼을 누르면 즉시 채팅 데이터가 연결됩니다.</li>
+          <li><strong>단축키:</strong> <code>1~4</code>(분할 전환), <code>C</code>(채팅 열기/닫기), <code>H</code>(상단 바 숨김/표시), <code>F</code>(전체화면), <code>E</code>(여백 전환)</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = 'streamdeck_glass_multiview_v14';
+
+    const DEFAULT_PRESETS = [
+      { id: 'woowakgood', name: '우왁굳', color: '#16a34a', url: 'https://play.sooplive.co.kr/ecvhao' },
+      { id: 'ine', name: '아이네', color: '#8b5cf6', url: 'https://play.sooplive.co.kr/inehine' },
+      { id: 'jingburger', name: '징버거', color: '#eab308', url: 'https://play.sooplive.co.kr/jingburger1' },
+      { id: 'lilpa', name: '릴파', color: '#1d4ed8', url: 'https://play.sooplive.co.kr/lilpa0309' },
+      { id: 'jururu', name: '주르르', color: '#ec4899', url: 'https://play.sooplive.co.kr/cotton1217' },
+      { id: 'gosegu', name: '고세구', color: '#38bdf8', url: 'https://play.sooplive.co.kr/gosegu2' },
+      { id: 'viichan', name: '비챤', color: '#84cc16', url: 'https://play.sooplive.co.kr/viichan6' }
+    ];
+
+    function generateSessionCode() {
+      const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+      let out = '';
+      for (let i = 0; i < 4; i++) out += chars[Math.floor(Math.random() * chars.length)];
+      return out;
+    }
+
+    const DEFAULT_STATE = {
+      sessionId: generateSessionCode(),
+      layout: '2',
+      spacedMode: false,
+      mainChatOpen: true,
+      darkMode: true,
+      focusedSlot: 0,
+      soopLoggedIn: false,
+      soopUserNick: '',
+      presets: DEFAULT_PRESETS,
+      slots: [
+        { title: '주르르', rawUrl: 'https://play.sooplive.co.kr/cotton1217' },
+        { title: '우왁굳', rawUrl: 'https://play.sooplive.co.kr/ecvhao' },
+        { title: '징버거', rawUrl: '' },
+        { title: '아이네', rawUrl: '' }
+      ]
+    };
+
+    let appState = loadState();
+    let _extensionReady = false;
+    let _bridgeConnected = false;
+    let _chatMessages = [];
+    let _activeChatChannel = '';
+    let _toastTimer = null;
+
+    const NICK_PALETTE = [
+      '#38bdf8', '#a78bfa', '#f472b6', '#34d399',
+      '#fbbf24', '#fb7185', '#60a5fa', '#4ade80'
+    ];
+
+    function getNickColor(nick) {
+      let hash = 0;
+      const s = String(nick || '');
+      for (let i = 0; i < s.length; i++) {
+        hash = (hash * 31 + s.charCodeAt(i)) | 0;
+      }
+      return NICK_PALETTE[Math.abs(hash) % NICK_PALETTE.length];
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast-notice');
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.add('show');
+      if (_toastTimer) clearTimeout(_toastTimer);
+      _toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+    }
+
+    function normalizeChannelKey(input) {
+      const val = String(input || '').trim();
+      if (!val) return '';
+
+      const ytMatch = val.match(/(?:youtube\.com\/(?:watch\?v=|live\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/);
+      if (ytMatch) return 'yt:' + ytMatch[1].toLowerCase();
+
+      const twMatch = val.match(/(?:twitch\.tv\/|^twitch:)([A-Za-z0-9_]{2,})/i);
+      if (twMatch) return 'tw:' + twMatch[1].toLowerCase();
+
+      const chzzkMatch = val.match(/chzzk\.naver\.com\/(?:live\/)?([A-Za-z0-9]{16,})/i);
+      if (chzzkMatch) return 'cz:' + chzzkMatch[1].toLowerCase();
+
+      const soopUrlMatch = val.match(/sooplive\.co\.kr\/([A-Za-z0-9_]+)(?:\/(\d+))?/i);
+      if (soopUrlMatch) return 'soop:' + soopUrlMatch[1].toLowerCase();
+
+      if (/^[A-Za-z0-9_]{3,24}$/.test(val)) return 'soop:' + val.toLowerCase();
+
+      return 'url:' + val.toLowerCase().replace(/\/embed\/?$/i, '');
+    }
+
+    function deduplicateSlots(slots) {
+      const seen = new Set();
+      return slots.map((slot, idx) => {
+        const key = normalizeChannelKey(slot && slot.rawUrl);
+        if (!key) {
+          return { title: (slot && slot.title) || `슬롯 ${idx + 1}`, rawUrl: '' };
+        }
+        if (seen.has(key)) {
+          return { title: `슬롯 ${idx + 1}`, rawUrl: '' };
+        }
+        seen.add(key);
+        return { title: slot.title || `슬롯 ${idx + 1}`, rawUrl: slot.rawUrl.trim() };
+      });
+    }
+
+    function encodeSessionPayload(st) {
+      try {
+        const compact = {
+          l: st.layout,
+          f: st.focusedSlot,
+          c: st.mainChatOpen ? 1 : 0,
+          s: st.slots.map(x => [x.title || '', x.rawUrl || ''])
+        };
+        return btoa(unescape(encodeURIComponent(JSON.stringify(compact))));
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function decodeSessionPayload(encoded) {
+      try {
+        const jsonStr = decodeURIComponent(escape(atob(encoded)));
+        const parsed = JSON.parse(jsonStr);
+        if (!parsed || !Array.isArray(parsed.s)) return null;
+        return {
+          layout: parsed.l || '2',
+          focusedSlot: Number(parsed.f) || 0,
+          mainChatOpen: parsed.c !== 0,
+          slots: deduplicateSlots([0, 1, 2, 3].map(idx => {
+            const row = parsed.s[idx] || [`슬롯 ${idx + 1}`, ''];
+            return {
+              title: row[0] || `슬롯 ${idx + 1}`,
+              rawUrl: row[1] || ''
+            };
+          }))
+        };
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function syncUrlSessionHash() {
+      try {
+        const sid = appState.sessionId || '0fmI';
+        const focusIdx = Number(appState.focusedSlot) || 0;
+        const encoded = encodeSessionPayload(appState);
+        const nextHash = `#/session/${encodeURIComponent(sid)}/${focusIdx}${encoded ? '?s=' + encoded : ''}`;
+        if (window.location.hash !== nextHash) {
+          history.replaceState(null, '', nextHash);
+        }
+      } catch (e) {}
+    }
+
+    function parseHashSession() {
+      try {
+        const h = window.location.hash || '';
+        const match = h.match(/^#\/session\/([^/?]+)(?:\/(\d+))?(?:\?s=(.+))?$/);
+        if (!match) return null;
+        const sessionId = decodeURIComponent(match[1]);
+        const focusIdx = match[2] !== undefined ? Number(match[2]) : 0;
+        const decoded = match[3] ? decodeSessionPayload(match[3]) : null;
+        return { sessionId, focusIdx, decoded };
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function loadState() {
+      let base = JSON.parse(JSON.stringify(DEFAULT_STATE));
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          base = {
+            ...base,
+            ...parsed,
+            presets: Array.isArray(parsed.presets) && parsed.presets.length ? parsed.presets : DEFAULT_PRESETS,
+            slots: deduplicateSlots(Array.isArray(parsed.slots) && parsed.slots.length === 4 ? parsed.slots : base.slots)
+          };
+        }
+      } catch (e) {}
+
+      const hashInfo = parseHashSession();
+      if (hashInfo) {
+        base.sessionId = hashInfo.sessionId || base.sessionId;
+        base.focusedSlot = hashInfo.focusIdx;
+        if (hashInfo.decoded) {
+          base.layout = hashInfo.decoded.layout;
+          base.mainChatOpen = hashInfo.decoded.mainChatOpen;
+          base.slots = deduplicateSlots(hashInfo.decoded.slots);
+        }
+      }
+      base.slots = deduplicateSlots(base.slots);
+      return base;
+    }
+
+    function saveState() {
+      appState.slots = deduplicateSlots(appState.slots);
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
+      } catch (e) {}
+      syncUrlSessionHash();
+    }
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function resolveStreamUrls(input) {
+      const val = String(input || '').trim();
+      if (!val) return { embedUrl: '', externalChatUrl: '', platform: 'empty', channelId: '' };
+
+      const host = window.location.hostname || 'localhost';
+
+      // 1) YouTube
+      const ytMatch = val.match(/(?:youtube\.com\/(?:watch\?v=|live\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/);
+      if (ytMatch) {
+        const vid = ytMatch[1];
+        return {
+          embedUrl: `https://www.youtube.com/embed/${vid}?autoplay=1&mute=0&rel=0&modestbranding=1`,
+          externalChatUrl: `https://www.youtube.com/live_chat?v=${vid}&embed_domain=${encodeURIComponent(host)}`,
+          platform: 'YouTube',
+          channelId: vid
+        };
+      }
+
+      // 2) Twitch
+      const twMatch = val.match(/(?:twitch\.tv\/|^twitch:)([A-Za-z0-9_]{2,})/i);
+      if (twMatch) {
+        const ch = twMatch[1];
+        return {
+          embedUrl: `https://player.twitch.tv/?channel=${encodeURIComponent(ch)}&parent=${encodeURIComponent(host)}&muted=false`,
+          externalChatUrl: `https://www.twitch.tv/embed/${encodeURIComponent(ch)}/chat?parent=${encodeURIComponent(host)}&darkpopout`,
+          platform: 'Twitch',
+          channelId: ch
+        };
+      }
+
+      // 3) SOOP (숲) -> 항상 순수 /embed 영상 화면만 출력하고, 채팅/로그인은 확장 프로그램 데이터 브릿지 사용
+      const soopUrlMatch = val.match(/sooplive\.co\.kr\/([A-Za-z0-9_]+)(?:\/(\d+))?/i);
+      const soopId = soopUrlMatch ? soopUrlMatch[1] : (/^[A-Za-z0-9_]{3,24}$/.test(val) ? val : '');
+      const soopBno = soopUrlMatch && soopUrlMatch[2] ? soopUrlMatch[2] : '';
+
+      if (soopId) {
+        const embedUrl = soopBno
+          ? `https://play.sooplive.co.kr/${soopId}/${soopBno}/embed`
+          : `https://play.sooplive.co.kr/${soopId}/embed`;
+        return {
+          embedUrl,
+          externalChatUrl: `https://play.sooplive.co.kr/${soopId}`,
+          platform: 'SOOP',
+          channelId: soopId
+        };
+      }
+
+      const normalized = /^https?:\/\//i.test(val) ? val : `https://${val}`;
+      return {
+        embedUrl: normalized,
+        externalChatUrl: normalized,
+        platform: 'Web',
+        channelId: ''
+      };
+    }
+
+    function getVisibleSlotCount(layout) {
+      if (layout === '1') return 1;
+      if (layout === '2') return 2;
+      if (layout === '3') return 3;
+      return 4;
+    }
+
+    function checkExtensionPresence() {
+      if (document.documentElement.getAttribute('data-sd-chat-ext') === 'installed') {
+        _extensionReady = true;
+        _bridgeConnected = true;
+      }
+      return _extensionReady;
+    }
+
+    function updateUiIndicators() {
+      checkExtensionPresence();
+      const btn = document.getElementById('btn-soop-login');
+      const label = document.getElementById('soop-login-label');
+      const modalStatus = document.getElementById('modal-soop-status');
+      const modalDot = document.getElementById('modal-soop-dot');
+      const modalUser = document.getElementById('modal-logged-user');
+      const sessionBadge = document.getElementById('session-code-badge');
+      const modalSessionId = document.getElementById('modal-session-id');
+      const extPill = document.getElementById('ext-status-pill');
+
+      if (sessionBadge) sessionBadge.textContent = `session/${appState.sessionId}/${appState.focusedSlot}`;
+      if (modalSessionId) modalSessionId.textContent = `${appState.sessionId}/${appState.focusedSlot}`;
+
+      if (extPill) {
+        if (_bridgeConnected) {
+          extPill.textContent = '[연동됨]';
+          extPill.className = 'text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 shrink-0';
+        } else if (_extensionReady) {
+          extPill.textContent = '[확장 준비됨]';
+          extPill.className = 'text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 shrink-0';
+        } else {
+          extPill.textContent = '[확장 필요]';
+          extPill.className = 'text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 shrink-0';
+        }
+      }
+
+      if (appState.soopUserNick || appState.soopLoggedIn) {
+        if (btn) {
+          btn.className = 'px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-emerald-600 hover:bg-emerald-500 text-white transition flex items-center gap-1.5';
+        }
+        if (label) label.textContent = appState.soopUserNick ? `${appState.soopUserNick}` : 'SOOP 연결됨';
+        if (modalUser) modalUser.textContent = appState.soopUserNick || '로그인 세션 연결됨';
+      } else {
+        if (btn) {
+          btn.className = 'px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-sky-600 hover:bg-sky-500 text-white transition flex items-center gap-1.5';
+        }
+        if (label) label.textContent = 'SOOP 로그인';
+        if (modalUser) modalUser.textContent = '미확인 (SOOP 로그인 필요)';
+      }
+
+      if (modalStatus) {
+        modalStatus.textContent = _extensionReady
+          ? 'StreamDeck SOOP 네이티브 채팅 브릿지 확장 프로그램 감지됨'
+          : '확장 프로그램 미감지 (soop-multiview-chat-bridge-v2 로드 필요)';
+      }
+      if (modalDot) {
+        modalDot.className = _extensionReady ? 'w-2 h-2 rounded-full bg-emerald-400' : 'w-2 h-2 rounded-full bg-amber-400';
+      }
+    }
+
+    function openSoopLoginFlow() {
+      if (checkExtensionPresence()) {
+        window.postMessage({ source: 'SD_MULTIVIEW_APP', type: 'OPEN_LOGIN' }, '*');
+        setTimeout(() => {
+          window.postMessage({ source: 'SD_MULTIVIEW_APP', type: 'CHECK_SESSION' }, '*');
+        }, 1200);
+      } else {
+        const loginUrl = 'https://login.sooplive.co.kr/app/LoginAction.php?szFrom=full&szRetUrl=' + encodeURIComponent('https://www.sooplive.co.kr/');
+        window.open(loginUrl, 'soop_auth_popup', 'popup=yes,width=480,height=680');
+        showToast('숲 로그인 창이 열렸습니다. 로그인 후 [세션 반영]을 눌러주세요.');
+      }
+    }
+
+    // 백그라운드 확장 브릿지 탭을 연결해 순수 채팅 데이터 스트림 시작
+    function connectSoopChatBridge(autoCreate = true) {
+      const mainSlot = appState.slots[0] || { rawUrl: '' };
+      const resolved = resolveStreamUrls(mainSlot.rawUrl);
+      if (resolved.platform !== 'SOOP' || !resolved.channelId) {
+        showToast('메인뷰(#1)에 SOOP 방송을 먼저 선택해 주세요.');
+        return;
+      }
+
+      if (!checkExtensionPresence()) {
+        showToast('크롬 확장 프로그램(soop-multiview-chat-bridge-v2)을 먼저 로드해 주세요.');
+        renderMainChatPane();
+        return;
+      }
+
+      _bridgeConnected = true;
+      _activeChatChannel = resolved.channelId;
+      window.postMessage({
+        source: 'SD_MULTIVIEW_APP',
+        type: 'SYNC_CHANNEL',
+        channelId: resolved.channelId,
+        autoConnect: !!autoCreate
+      }, '*');
+
+      updateUiIndicators();
+      renderMainChatPane();
+      showToast(`${mainSlot.title || resolved.channelId} 채팅 데이터를 연동했습니다.`);
+    }
+
+    function syncSoopSessionRefresh() {
+      const mainSlot = appState.slots[0] || { rawUrl: '' };
+      const resolved = resolveStreamUrls(mainSlot.rawUrl);
+      if (checkExtensionPresence()) {
+        window.postMessage({ source: 'SD_MULTIVIEW_APP', type: 'CHECK_SESSION' }, '*');
+        if (resolved.platform === 'SOOP' && resolved.channelId) {
+          _bridgeConnected = true;
+          window.postMessage({
+            source: 'SD_MULTIVIEW_APP',
+            type: 'SYNC_CHANNEL',
+            channelId: resolved.channelId,
+            autoConnect: true
+          }, '*');
+        }
+      }
+      const count = getVisibleSlotCount(appState.layout);
+      for (let i = 0; i < count; i++) reloadSlot(i);
+      updateUiIndicators();
+      renderMainChatPane();
+      showToast('세션 상태와 슬롯을 갱신했습니다.');
+    }
+
+    function sendNativeChatMessage() {
+      const inputEl = document.getElementById('native-chat-input');
+      const text = String(inputEl?.value || '').trim();
+      if (!text) return;
+
+      if (!checkExtensionPresence() || !_bridgeConnected) {
+        showToast('먼저 우측 상단 [연동] 버튼으로 SOOP 채팅 브릿지를 연결해 주세요.');
+        return;
+      }
+
+      window.postMessage({
+        source: 'SD_MULTIVIEW_APP',
+        type: 'SEND_CHAT',
+        text
+      }, '*');
+
+      if (inputEl) inputEl.value = '';
+    }
+
+    // 우측 메인뷰(#1) 전용 네이티브 채팅 패널 렌더링 (SOOP 웹페이지가 아닌 순수 채팅 데이터 UI만 표시)
+    function renderMainChatPane() {
+      const dock = document.getElementById('main-chat-dock');
+      const body = document.getElementById('main-chat-body');
+      const badgeEl = document.getElementById('main-chat-channel-badge');
+      if (!dock || !body) return;
+
+      const mainSlot = appState.slots[0] || { title: '메인뷰 #1', rawUrl: '' };
+      const resolved = resolveStreamUrls(mainSlot.rawUrl);
+
+      if (!appState.mainChatOpen) {
+        dock.classList.add('hidden');
+        return;
+      }
+
+      dock.classList.remove('hidden');
+      if (badgeEl) {
+        const platLabel = resolved.platform === 'SOOP' ? '숲' : (resolved.platform || '');
+        badgeEl.textContent = resolved.channelId
+          ? `${mainSlot.title || resolved.channelId}${platLabel ? ' (' + platLabel + ')' : ''}`
+          : '채널 미선택';
+      }
+
+      // YouTube / Twitch는 공식 채팅 전용 임베드 지원
+      if (resolved.platform === 'YouTube' || resolved.platform === 'Twitch') {
+        body.innerHTML = `
+          <iframe class="stream-frame" src="${escapeHtml(resolved.externalChatUrl)}" referrerpolicy="origin"></iframe>
+        `;
+        return;
+      }
+
+      // SOOP(숲): 웹페이지 전체가 뜨는 iframe 대신, 확장 프로그램이 릴레이한 순수 채팅 피드 UI만 출력
+      if (!_extensionReady || !_bridgeConnected) {
+        body.innerHTML = `
+          <div class="flex-1 flex flex-col items-center justify-center p-6 text-center gap-3">
+            <div class="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center">
+              <i class="fa-solid fa-triangle-exclamation text-base"></i>
+            </div>
+            <div class="space-y-1">
+              <div class="text-xs font-extrabold text-slate-100">
+                ${_extensionReady ? 'SOOP(숲) 채팅 브릿지 연결 대기 중' : '숲(SOOP) 채팅을 사용하려면 채팅 브릿지 확장이 필요합니다.'}
+              </div>
+              <p class="text-[11px] text-slate-400 leading-relaxed">
+                숲 웹페이지를 띄우지 않고 채팅 데이터만 가져와 표시합니다.<br/>
+                확장 프로그램 설치 후 아래 버튼을 누르면 즉시 채팅이 연동됩니다.
+              </p>
+            </div>
+            <div class="flex items-center gap-2 pt-1">
+              <button type="button" onclick="connectSoopChatBridge(true)"
+                class="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold transition flex items-center gap-1.5">
+                <i class="fa-solid fa-plug text-[11px]"></i>
+                <span>채팅 연동하기</span>
+              </button>
+              <button type="button" onclick="openPresetModal()"
+                class="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-bold transition">
+                설치 안내
+              </button>
+            </div>
+          </div>
+          <div class="p-2.5 border-t border-slate-400/15 bg-[#0f1626] text-[11px] text-slate-500 text-center">
+            다른 플랫폼(유튜브·트위치) 채팅은 즉시 표시됩니다
+          </div>
+        `;
+        return;
+      }
+
+      // 확장 브릿지 연결 완료 상태: 순수 네이티브 채팅 리스트 + 입력창
+      const msgHtml = _chatMessages.length === 0
+        ? `<div class="h-full flex items-center justify-center text-[11px] text-slate-500 p-4 text-center">
+             실시간 채팅 수신 대기 중입니다...<br/>(SOOP 세션에서 새 채팅이 올라오면 여기에 바로 표시됩니다)
+           </div>`
+        : _chatMessages.map(m => `
+            <div class="chat-msg-row">
+              <span class="font-bold mr-1.5" style="color:${getNickColor(m.user)}">${escapeHtml(m.user)}</span>
+              <span class="text-slate-200">${escapeHtml(m.text)}</span>
+            </div>
+          `).join('');
+
+      body.innerHTML = `
+        <div id="native-chat-feed" class="flex-1 overflow-y-auto py-2 space-y-0.5">${msgHtml}</div>
+        <form onsubmit="event.preventDefault(); sendNativeChatMessage();"
+          class="p-2 border-t border-slate-400/15 bg-[#0f1626] flex items-center gap-1.5 shrink-0">
+          <input id="native-chat-input" type="text" autocomplete="off"
+            placeholder="${appState.soopUserNick ? escapeHtml(appState.soopUserNick) + '(으)로 채팅 입력...' : '채팅 입력 (SOOP 로그인 세션 연동)'}"
+            class="flex-1 min-w-0 bg-slate-900/90 text-slate-100 placeholder-slate-500 text-xs rounded-xl px-3 py-2 border border-slate-400/20 focus:outline-none focus:border-sky-500" />
+          <button type="submit"
+            class="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold transition shrink-0">
+            전송
+          </button>
+        </form>
+      `;
+
+      const feed = document.getElementById('native-chat-feed');
+      if (feed) feed.scrollTop = feed.scrollHeight;
+    }
+
+    function appendChatMessages(channelId, messages) {
+      const mainSlot = appState.slots[0] || { rawUrl: '' };
+      const resolved = resolveStreamUrls(mainSlot.rawUrl);
+      if (resolved.channelId && channelId && resolved.channelId.toLowerCase() !== channelId.toLowerCase()) {
+        return;
+      }
+
+      const existingIds = new Set(_chatMessages.map(x => x.id));
+      let added = false;
+      for (const m of messages) {
+        if (!m || !m.id || existingIds.has(m.id)) continue;
+        _chatMessages.push(m);
+        existingIds.add(m.id);
+        added = true;
+      }
+      if (_chatMessages.length > 250) {
+        _chatMessages = _chatMessages.slice(-250);
+      }
+      if (added) {
+        renderMainChatPane();
+      }
+    }
+
+    function copySessionShareUrl() {
+      syncUrlSessionHash();
+      const url = window.location.href;
+      navigator.clipboard?.writeText(url).then(() => {
+        alert('현재 그리드 및 채팅 세션 링크가 클립보드에 복사되었습니다.\n' + url);
+      }).catch(() => {
+        prompt('아래 세션 주소를 복사하세요:', url);
+      });
+    }
+
+    function applyThemeAndEdge() {
+      document.documentElement.classList.toggle('dark', !!appState.darkMode);
+      const icon = document.getElementById('theme-icon');
+      if (icon) {
+        icon.className = appState.darkMode ? 'fa-solid fa-moon text-xs text-sky-300' : 'fa-solid fa-sun text-xs text-amber-500';
+      }
+
+      document.body.classList.toggle('spaced-mode', !!appState.spacedMode);
+      const spacedBtn = document.getElementById('btn-spaced-toggle');
+      if (spacedBtn) {
+        spacedBtn.className = appState.spacedMode
+          ? 'px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-indigo-600 text-white shadow-sm hover:bg-indigo-500 transition flex items-center gap-1.5'
+          : 'px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-black/5 dark:bg-white/10 hover:bg-black/10 transition flex items-center gap-1.5';
+      }
+
+      const mainChatBtn = document.getElementById('btn-main-chat');
+      if (mainChatBtn) {
+        const span = mainChatBtn.querySelector('span');
+        if (span) span.textContent = appState.mainChatOpen ? '채팅 닫기' : '채팅 열기';
+        mainChatBtn.className = appState.mainChatOpen
+          ? 'px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-emerald-600 text-white shadow-sm hover:bg-emerald-500 transition flex items-center gap-1.5'
+          : 'px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-black/5 dark:bg-white/10 hover:bg-black/10 transition flex items-center gap-1.5';
+      }
+
+      document.querySelectorAll('.layout-btn').forEach(btn => {
+        const active = btn.getAttribute('data-layout-btn') === appState.layout;
+        btn.className = active
+          ? 'layout-btn px-2 py-1 rounded-lg text-[11px] font-bold bg-indigo-600 text-white shadow-sm transition'
+          : 'layout-btn px-2 py-1 rounded-lg text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/10 transition';
+      });
+
+      updateUiIndicators();
+    }
+
+    function renderPresetBars() {
+      const topBar = document.getElementById('preset-bar');
+      if (topBar) {
+        topBar.innerHTML = appState.presets.map(p => `
+          <button type="button" onclick="applyPresetToFocused('${escapeHtml(p.id)}')"
+            class="px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap bg-black/5 dark:bg-white/5 hover:bg-indigo-500/20 transition flex items-center gap-1.5 shrink-0">
+            <span class="w-2 h-2 rounded-full shrink-0" style="background:${escapeHtml(p.color || '#6366f1')}"></span>
+            <span>${escapeHtml(p.name)}</span>
+          </button>
+        `).join('');
+      }
+
+      const modalGrid = document.getElementById('modal-preset-grid');
+      if (modalGrid) {
+        modalGrid.innerHTML = appState.presets.map(p => `
+          <div class="group relative flex items-center justify-between gap-1.5 p-2.5 rounded-2xl bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10 hover:border-indigo-500/50 transition">
+            <button type="button" onclick="applyPresetToFocused('${escapeHtml(p.id)}'); closePresetModal();" class="flex items-center gap-2 min-w-0 flex-1 text-left">
+              <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${escapeHtml(p.color || '#6366f1')}"></span>
+              <span class="text-xs font-bold truncate">${escapeHtml(p.name)}</span>
+            </button>
+            <button type="button" onclick="removePreset('${escapeHtml(p.id)}')" title="삭제" class="text-[10px] text-slate-400 hover:text-rose-400 px-1">
+              <i class="fa-solid fa-trash"></i>
+            </button>
+          </div>
+        `).join('');
+      }
+    }
+
+    function renderStage() {
+      const stage = document.getElementById('multiview-stage');
+      if (!stage) return;
+      stage.setAttribute('data-layout', appState.layout);
+
+      const count = getVisibleSlotCount(appState.layout);
+      let html = '';
+
+      for (let i = 0; i < count; i++) {
+        const slot = appState.slots[i] || { title: `슬롯 ${i + 1}`, rawUrl: '' };
+        const resolved = resolveStreamUrls(slot.rawUrl);
+        const isEmpty = !resolved.embedUrl;
+        const isFocused = appState.focusedSlot === i;
+
+        html += `
+          <section class="stream-slot ${isEmpty ? 'is-empty' : ''} ${isFocused ? 'is-focused' : ''}" data-slot="${i}" onclick="focusSlot(${i})">
+            <!-- 마우스 호버 시 나타나는 슬롯 상단 컨트롤 -->
+            <div class="slot-overlay-bar" onclick="event.stopPropagation()">
+              <div class="flex items-center gap-1.5 min-w-0 flex-1">
+                <span class="px-1.5 py-0.5 rounded-md text-[10px] font-extrabold ${i === 0 ? 'bg-emerald-500 text-white' : (isFocused ? 'bg-indigo-500 text-white' : 'bg-white/15 text-slate-200')}">
+                  ${i === 0 ? 'MAIN #1' : '#' + (i + 1)}
+                </span>
+                <span class="text-[11px] font-bold text-slate-200 shrink-0 max-w-[84px] truncate">${escapeHtml(slot.title)}</span>
+                <input type="text" value="${escapeHtml(slot.rawUrl)}"
+                  placeholder="방송 URL 또는 SOOP ID 입력 후 Enter"
+                  onkeydown="if(event.key==='Enter'){ updateSlotUrl(${i}, this.value); }"
+                  onchange="updateSlotUrl(${i}, this.value)"
+                  class="flex-1 min-w-0 bg-white/10 text-white placeholder-slate-400 text-[11px] rounded-lg px-2 py-0.5 border border-white/15 focus:outline-none focus:border-indigo-400" />
+              </div>
+
+              <div class="flex items-center gap-1 shrink-0">
+                ${!isEmpty ? `
+                  ${i !== 0 ? `
+                    <button type="button" onclick="promoteSlotToMain(${i})" title="1번 메인 화면 및 메인 채팅으로 전환"
+                      class="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-white/10 hover:bg-indigo-500 transition">
+                      메인으로
+                    </button>
+                  ` : `
+                    <button type="button" onclick="toggleMainChatDock()" title="메인뷰 우측 채팅창 토글 (C)"
+                      class="px-2 py-0.5 rounded-lg text-[10px] font-bold ${appState.mainChatOpen ? 'bg-emerald-600 text-white' : 'bg-white/10 hover:bg-white/20'} transition">
+                      채팅
+                    </button>
+                  `}
+                  <button type="button" onclick="reloadSlot(${i})" title="새로고침"
+                    class="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-white/10 hover:bg-white/20 transition">
+                    <i class="fa-solid fa-rotate-right"></i>
+                  </button>
+                  <button type="button" onclick="updateSlotUrl(${i}, '')" title="슬롯 비우기"
+                    class="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-white/10 hover:bg-rose-500 transition">
+                    <i class="fa-solid fa-xmark"></i>
+                  </button>
+                ` : ''}
+              </div>
+            </div>
+
+            <!-- 순수 방송 플레이어 영역 (100% 꽉 채움) -->
+            <div class="slot-video-pane">
+              ${isEmpty ? `
+                <div class="w-full h-full flex flex-col items-center justify-center p-4 text-center gap-2.5">
+                  <div class="text-xs font-bold text-slate-300">${i === 0 ? '메인뷰 #1' : '슬롯 #' + (i + 1)} · 채널 선택</div>
+                  <div class="flex flex-wrap justify-center gap-1.5 max-w-md">
+                    ${appState.presets.map(p => `
+                      <button type="button" onclick="event.stopPropagation(); applyPresetToSlot(${i}, '${escapeHtml(p.id)}')"
+                        class="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-white/10 hover:bg-indigo-600 text-slate-200 hover:text-white transition flex items-center gap-1.5">
+                        <span class="w-2 h-2 rounded-full" style="background:${escapeHtml(p.color || '#6366f1')}"></span>
+                        <span>${escapeHtml(p.name)}</span>
+                      </button>
+                    `).join('')}
+                  </div>
+                </div>
+              ` : `
+                <iframe id="stream-iframe-${i}" class="stream-frame"
+                  src="${escapeHtml(resolved.embedUrl)}"
+                  allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+                  allowfullscreen
+                  referrerpolicy="origin"></iframe>
+              `}
+            </div>
+          </section>
+        `;
+      }
+
+      stage.innerHTML = html;
+      notifyMainChannelChanged();
+      renderMainChatPane();
+      applyThemeAndEdge();
+      syncUrlSessionHash();
+    }
+
+    function notifyMainChannelChanged() {
+      const mainSlot = appState.slots[0] || { rawUrl: '' };
+      const resolved = resolveStreamUrls(mainSlot.rawUrl);
+      if (resolved.channelId !== _activeChatChannel) {
+        _activeChatChannel = resolved.channelId;
+        _chatMessages = [];
+      }
+      if (checkExtensionPresence() && _bridgeConnected && resolved.platform === 'SOOP' && resolved.channelId) {
+        window.postMessage({
+          source: 'SD_MULTIVIEW_APP',
+          type: 'SYNC_CHANNEL',
+          channelId: resolved.channelId,
+          autoConnect: true
+        }, '*');
+      }
+    }
+
+    function clearDuplicateChannel(targetIdx, rawUrl) {
+      const targetKey = normalizeChannelKey(rawUrl);
+      if (!targetKey) return;
+      let clearedAny = false;
+      appState.slots.forEach((s, j) => {
+        if (j !== targetIdx && normalizeChannelKey(s && s.rawUrl) === targetKey) {
+          appState.slots[j] = { title: `슬롯 ${j + 1}`, rawUrl: '' };
+          clearedAny = true;
+        }
+      });
+      if (clearedAny) {
+        showToast('동일 방송 중복 재생을 막기 위해 기존 슬롯을 정리했습니다.');
+      }
+    }
+
+    function setLayout(layout) {
+      appState.layout = layout;
+      if (appState.focusedSlot >= getVisibleSlotCount(layout)) {
+        appState.focusedSlot = 0;
+      }
+      saveState();
+      renderStage();
+    }
+
+    function toggleSpacedMode() {
+      appState.spacedMode = !appState.spacedMode;
+      saveState();
+      applyThemeAndEdge();
+    }
+
+    function toggleTheme() {
+      appState.darkMode = !appState.darkMode;
+      saveState();
+      applyThemeAndEdge();
+    }
+
+    function focusSlot(idx) {
+      if (appState.focusedSlot === idx) return;
+      appState.focusedSlot = idx;
+      saveState();
+      document.querySelectorAll('.stream-slot').forEach((el, i) => {
+        el.classList.toggle('is-focused', i === idx);
+      });
+      updateUiIndicators();
+    }
+
+    function updateSlotUrl(idx, rawUrl) {
+      const clean = String(rawUrl || '').trim();
+      clearDuplicateChannel(idx, clean);
+      const matchedPreset = appState.presets.find(p => normalizeChannelKey(p.url) === normalizeChannelKey(clean));
+      appState.slots[idx] = {
+        title: matchedPreset ? matchedPreset.name : (clean || `슬롯 ${idx + 1}`),
+        rawUrl: clean
+      };
+      appState.focusedSlot = idx;
+      saveState();
+      renderStage();
+    }
+
+    function applyPresetToSlot(idx, presetId) {
+      const preset = appState.presets.find(p => p.id === presetId);
+      if (!preset) return;
+      clearDuplicateChannel(idx, preset.url);
+      appState.slots[idx] = {
+        title: preset.name,
+        rawUrl: preset.url
+      };
+      appState.focusedSlot = idx;
+      saveState();
+      renderStage();
+    }
+
+    function applyPresetToFocused(presetId) {
+      const visible = getVisibleSlotCount(appState.layout);
+      const target = appState.focusedSlot < visible ? appState.focusedSlot : 0;
+      applyPresetToSlot(target, presetId);
+    }
+
+    function promoteSlotToMain(idx) {
+      if (idx === 0) return;
+      const temp = appState.slots[0];
+      appState.slots[0] = appState.slots[idx];
+      appState.slots[idx] = temp;
+      appState.slots = deduplicateSlots(appState.slots);
+      appState.focusedSlot = 0;
+      _chatMessages = [];
+      saveState();
+      renderStage();
+    }
+
+    function toggleMainChatDock() {
+      appState.mainChatOpen = !appState.mainChatOpen;
+      saveState();
+      renderMainChatPane();
+      applyThemeAndEdge();
+    }
+
+    function reloadSlot(idx) {
+      const iframe = document.getElementById(`stream-iframe-${idx}`);
+      if (iframe && iframe.src) {
+        try {
+          if (iframe.contentWindow && typeof iframe.contentWindow.location?.reload === 'function') {
+            iframe.contentWindow.location.reload();
+            return;
+          }
+        } catch (e) {}
+        const baseUrl = iframe.src.split('#')[0];
+        const sep = baseUrl.includes('?') ? '&' : '?';
+        iframe.src = `${baseUrl}${sep}_r=${Date.now()}`;
+      }
+    }
+
+    function hideHudTemporarily() {
+      document.body.classList.add('hud-hidden');
+      const pill = document.getElementById('hud-restore-pill');
+      if (pill) {
+        pill.classList.remove('hidden');
+        pill.classList.add('flex');
+      }
+    }
+
+    function showHud() {
+      document.body.classList.remove('hud-hidden');
+      const pill = document.getElementById('hud-restore-pill');
+      if (pill) {
+        pill.classList.add('hidden');
+        pill.classList.remove('flex');
+      }
+    }
+
+    function toggleBrowserFullscreen() {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    }
+
+    function openPresetModal() {
+      renderPresetBars();
+      updateUiIndicators();
+      document.getElementById('preset-modal')?.classList.remove('hidden');
+    }
+
+    function closePresetModal() {
+      document.getElementById('preset-modal')?.classList.add('hidden');
+    }
+
+    function addCustomPreset() {
+      const nameEl = document.getElementById('new-preset-name');
+      const urlEl = document.getElementById('new-preset-url');
+      const name = String(nameEl?.value || '').trim();
+      const url = String(urlEl?.value || '').trim();
+      if (!name || !url) return;
+      const palette = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6'];
+      const color = palette[appState.presets.length % palette.length];
+      appState.presets.push({ id: 'custom_' + Date.now(), name, color, url });
+      if (nameEl) nameEl.value = '';
+      if (urlEl) urlEl.value = '';
+      saveState();
+      renderPresetBars();
+      renderStage();
+    }
+
+    function removePreset(id) {
+      appState.presets = appState.presets.filter(p => p.id !== id);
+      saveState();
+      renderPresetBars();
+      renderStage();
+    }
+
+    function resetDefaultPresets() {
+      appState.presets = JSON.parse(JSON.stringify(DEFAULT_PRESETS));
+      saveState();
+      renderPresetBars();
+      renderStage();
+    }
+
+    // 확장 프로그램 메시지 수신 리스너
+    window.addEventListener('message', (event) => {
+      if (event.source !== window || !event.data || event.data.source !== 'SD_CHAT_EXT') return;
+      const msg = event.data;
+
+      if (msg.type === 'EXT_READY') {
+        _extensionReady = true;
+        const mainSlot = appState.slots[0] || { rawUrl: '' };
+        const resolved = resolveStreamUrls(mainSlot.rawUrl);
+        if (resolved.platform === 'SOOP' && resolved.channelId) {
+          _bridgeConnected = true;
+          window.postMessage({
+            source: 'SD_MULTIVIEW_APP',
+            type: 'SYNC_CHANNEL',
+            channelId: resolved.channelId,
+            autoConnect: true
+          }, '*');
+        }
+        updateUiIndicators();
+        renderMainChatPane();
+      } else if (msg.type === 'SESSION_STATUS') {
+        _extensionReady = true;
+        appState.soopLoggedIn = !!msg.loggedIn;
+        appState.soopUserNick = msg.loggedInUser || '';
+        saveState();
+        updateUiIndicators();
+        renderMainChatPane();
+      } else if (msg.type === 'CHAT_MESSAGES') {
+        _extensionReady = true;
+        _bridgeConnected = true;
+        if (msg.loggedInUser) {
+          appState.soopUserNick = msg.loggedInUser;
+          appState.soopLoggedIn = true;
+        }
+        appendChatMessages(msg.channelId, msg.messages || []);
+        updateUiIndicators();
+      } else if (msg.type === 'BRIDGE_STATUS') {
+        _bridgeConnected = !!msg.connected;
+        if (msg.reason) showToast(msg.reason);
+        updateUiIndicators();
+        renderMainChatPane();
+      } else if (msg.type === 'SEND_RESULT') {
+        if (msg.result && !msg.result.ok && msg.result.error) {
+          showToast(msg.result.error);
+        }
+      }
+    });
+
+    document.getElementById('top-hover-zone')?.addEventListener('mouseenter', () => {
+      if (document.body.classList.contains('hud-hidden')) showHud();
+    });
+
+    window.addEventListener('storage', (e) => {
+      if (e.key === STORAGE_KEY) {
+        appState = loadState();
+        renderPresetBars();
+        renderStage();
+      }
+    });
+
+    window.addEventListener('hashchange', () => {
+      appState = loadState();
+      renderStage();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      const tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key === '1') setLayout('1');
+      else if (e.key === '2') setLayout('2');
+      else if (e.key === '3') setLayout('3');
+      else if (e.key === '4') setLayout('4');
+      else if (e.key === 'c' || e.key === 'C') toggleMainChatDock();
+      else if (e.key === 'h' || e.key === 'H') {
+        document.body.classList.contains('hud-hidden') ? showHud() : hideHudTemporarily();
+      } else if (e.key === 'f' || e.key === 'F') {
+        toggleBrowserFullscreen();
+      } else if (e.key === 'e' || e.key === 'E') {
+        toggleSpacedMode();
+      } else if (e.key === 'Escape') {
+        closePresetModal();
+      }
+    });
+
+    // 초기화 및 확장 프로그램 핸드셰이크
+    renderPresetBars();
+    renderStage();
+    setTimeout(() => {
+      checkExtensionPresence();
+      const mainSlot = appState.slots[0] || { rawUrl: '' };
+      const resolved = resolveStreamUrls(mainSlot.rawUrl);
+      window.postMessage({
+        source: 'SD_MULTIVIEW_APP',
+        type: 'PING_EXT',
+        channelId: resolved.channelId || '',
+        autoConnect: false
+      }, '*');
+      updateUiIndicators();
+      renderMainChatPane();
+    }, 300);
+  </script>
+</body>
+</html>
